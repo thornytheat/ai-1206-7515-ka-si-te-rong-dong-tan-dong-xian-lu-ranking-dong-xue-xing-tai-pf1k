@@ -21,6 +21,7 @@ from caving_karst_rank.karst_wal_db import KarstVersionConflictError, KarstWalVa
 from caving_karst_rank.morph_div_mix import MorphMixError, MorphQuotaPolicy, RankedMorphItem
 from caving_karst_rank.passage_match_ranker import PassageCandidate, RankerConfig, RankerInputError
 from caving_karst_rank.pipeline import KarstRankPipeline
+from caving_karst_rank.route_sheet_dispatch import RouteDispatchError
 from caving_karst_rank.siphon_welford_norm import HydroNormError, HydroVector
 
 ROUTE_CATALOG: tuple[dict[str, str], ...] = (
@@ -31,6 +32,8 @@ ROUTE_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "POST", "path": "/api/v1/rank/score", "summary": "Batch-invariant passage scoring and OOD gating"},
     {"method": "POST", "path": "/api/v1/mix/allocate", "summary": "Hamilton morphology quota and sliding-window mix"},
     {"method": "POST", "path": "/api/v1/rerank", "summary": "End-to-end karst ranking, flood exclusion, and mixing"},
+    {"method": "POST", "path": "/api/v1/route-sheets/issue", "summary": "Issue idempotent policy-bound route sheet with in-flight carry-over adjudication"},
+    {"method": "GET", "path": "/api/v1/route-sheets", "summary": "Retrieve issued route sheets by sheet_id or brief request_id"},
     {"method": "GET", "path": "/api/v1/policy", "summary": "Read active karst policy version and revision list"},
     {"method": "POST", "path": "/api/v1/policy/publish", "summary": "Publish updated policy with optimistic version lock"},
     {"method": "POST", "path": "/api/v1/policy/rollback", "summary": "Rollback policy to prior version"},
@@ -132,6 +135,14 @@ def _make_handler(pipeline: KarstRankPipeline) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
+            if path == "/api/v1/route-sheets":
+                sheet_id = (qs.get("sheet_id") or [""])[0].strip()
+                request_id = (qs.get("request_id") or [""])[0].strip()
+                result = pipeline.retrieve_route_sheet(sheet_id=sheet_id or None, request_id=request_id or None)
+                status = HTTPStatus.OK if result["ok"] else HTTPStatus.NOT_FOUND
+                self._send_json(status, result)
+                return
+
             self._send_json(
                 HTTPStatus.NOT_FOUND,
                 {"ok": False, "error": {"code": "ROUTE_NOT_FOUND", "message": f"Unknown path: {path}"}},
@@ -212,6 +223,18 @@ def _make_handler(pipeline: KarstRankPipeline) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.OK, result)
                     return
 
+                if path == "/api/v1/route-sheets/issue":
+                    brief_raw = body.get("brief") if isinstance(body.get("brief"), dict) else body
+                    caves_raw = body.get("candidates") if isinstance(body.get("candidates"), list) else None
+                    in_flight = body.get("in_flight_ranking")
+                    result = pipeline.dispatch_route_sheet(
+                        brief_payload=brief_raw,
+                        raw_caves=caves_raw,
+                        in_flight_ranking=in_flight,
+                    )
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+
                 if path == "/api/v1/policy/publish":
                     if "expected_version" not in body or "payload" not in body:
                         raise PolicyValidationError(
@@ -284,6 +307,7 @@ def _make_handler(pipeline: KarstRankPipeline) -> type[BaseHTTPRequestHandler]:
                 EvalInputError,
                 KarstWalValidationError,
                 JournalStorageError,
+                RouteDispatchError,
                 KeyError,
                 TypeError,
                 ValueError,

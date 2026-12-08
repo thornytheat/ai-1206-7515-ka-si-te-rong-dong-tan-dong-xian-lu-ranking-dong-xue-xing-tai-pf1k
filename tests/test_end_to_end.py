@@ -73,6 +73,42 @@ class TestEndToEnd(unittest.TestCase):
             parsed = json.loads(buf.getvalue())
             self.assertTrue(parsed["ok"])
 
+    def test_cli_dispatch_issue_is_idempotent_and_fetchable(self) -> None:
+        issue_argv = [
+            "--db-path",
+            str(self.db_path),
+            "dispatch",
+            "issue",
+            "--brief-id",
+            "CLI-RS-01",
+            "--brief",
+            "L2 4人 IPX6 竖井 2026-06-15T10:00:00+08:00",
+        ]
+        buf1 = StringIO()
+        with patch("sys.stdout", buf1):
+            rc1 = cli_main(issue_argv)
+        first = json.loads(buf1.getvalue())
+        self.assertEqual(rc1, 0)
+        self.assertTrue(first["ok"])
+        sheet_id = first["route_sheet"]["sheet_id"]
+
+        buf2 = StringIO()
+        with patch("sys.stdout", buf2):
+            rc2 = cli_main(issue_argv)
+        second = json.loads(buf2.getvalue())
+        self.assertEqual(rc2, 0)
+        self.assertEqual(second["route_sheet"]["sheet_id"], sheet_id)
+        self.assertTrue(second["route_sheet"]["idempotent_replay"])
+
+        buf3 = StringIO()
+        with patch("sys.stdout", buf3):
+            rc3 = cli_main(
+                ["--db-path", str(self.db_path), "dispatch", "fetch", "--request-id", "CLI-RS-01"]
+            )
+        fetched = json.loads(buf3.getvalue())
+        self.assertEqual(rc3, 0)
+        self.assertEqual(fetched["route_sheet"]["sheet_id"], sheet_id)
+
     def test_cli_policy_publish_conflict_returns_nonzero_json(self) -> None:
         bad_policy = Path(self.tmpdir.name) / "new_policy.json"
         bad_policy.write_text(
@@ -169,6 +205,57 @@ class TestEndToEnd(unittest.TestCase):
             )
             self.assertEqual(st_stale, 409)
             self.assertEqual(err_stale["error"]["code"], "STALE_POLICY_VERSION")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            pipeline.close()
+            thread.join(timeout=2)
+
+    def test_http_route_sheet_issue_is_idempotent_and_retrievable(self) -> None:
+        httpd, pipeline = create_server(host="127.0.0.1", port=0, db_path=self.db_path)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+
+        def _req(method: str, path: str, body: bytes | None = None) -> tuple[int, dict]:
+            req = urllib.request.Request(f"{base}{path}", data=body, method=method)
+            if body is not None:
+                req.add_header("Content-Type", "application/json")
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as err:
+                return err.code, json.loads(err.read().decode("utf-8"))
+
+        try:
+            payload = json.dumps(
+                {"brief_id": "HTTP-RS-01", "raw_text": "L2 4人 IPX6 竖井 2026-06-15T10:00:00+08:00"}
+            ).encode("utf-8")
+            st1, res1 = _req("POST", "/api/v1/route-sheets/issue", payload)
+            st2, res2 = _req("POST", "/api/v1/route-sheets/issue", payload)
+            self.assertEqual((st1, st2), (200, 200))
+            self.assertTrue(res1["ok"] and res2["ok"])
+            self.assertEqual(
+                res1["route_sheet"]["sheet_id"],
+                res2["route_sheet"]["sheet_id"],
+            )
+            self.assertTrue(res2["route_sheet"]["idempotent_replay"])
+            sheet_id = res1["route_sheet"]["sheet_id"]
+
+            st_get, fetched = _req("GET", f"/api/v1/route-sheets?request_id=HTTP-RS-01")
+            self.assertEqual(st_get, 200)
+            self.assertEqual(fetched["route_sheet"]["sheet_id"], sheet_id)
+
+            st_missing, missing = _req("GET", "/api/v1/route-sheets?sheet_id=RS-NOPE")
+            self.assertEqual(st_missing, 404)
+            self.assertEqual(missing["error"]["code"], "ROUTE_SHEET_NOT_FOUND")
+
+            st_routes, routes = _req("GET", "/routes")
+            self.assertEqual(st_routes, 200)
+            paths = {r["path"] for r in routes["routes"]}
+            self.assertIn("/api/v1/route-sheets/issue", paths)
+            self.assertIn("/api/v1/route-sheets", paths)
         finally:
             httpd.shutdown()
             httpd.server_close()

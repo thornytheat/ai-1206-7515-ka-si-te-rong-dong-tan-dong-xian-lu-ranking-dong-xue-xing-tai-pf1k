@@ -62,6 +62,15 @@ $$
 - `ALL_NEGATIVE`: 候选集全为负样本（或相关度全为 0），安全返回并计入 `all_negative_count`。
 - `EMPTY_CANDIDATES`: 候选列表为空，计入 `empty_candidates_count`。
 
+### 2.6 路线单签发与在途结果沿用裁定
+- 路线单（`route_sheet`）为不可变签发文档，以申请单 `brief_id` 作为幂等键（`UNIQUE(request_id)`）：同一张申请单重试只返回已签发的原单并标注 `idempotent_replay=true`，绝不重复签发、不重复写台账。
+- 签发在单个 `BEGIN IMMEDIATE` 事务内读取事务时刻仍有效的策略版本（`policy_version` + `config_hash`，即放行依据），并与哈希链台账行同事务写入，保证路线单与台账引用的放行依据严格一致；事务内捕获的依据与调度计算依据不一致时按 `STALE_POLICY_VERSION` 重试。
+- 在途精排结果（携带其计算时的 `policy_version`/`config_hash`）按当前有效策略的硬性安全闸逐洞复核：
+  - `FULL_CARRY_OVER`：在途名单全部仍可放行（无涨水/全局禁入窗命中、洞道仍在候选目录），保留原顺序与原分值直接沿用，避免可继续适用的队伍被全量重排拖住。
+  - `FULL_RERANK_REQUIRED`：任一洞道被新近禁入或已移出目录，废弃在途结果并按当前有效策略全量重排后才签发，领队不会拿到当前策略禁止的洞道。
+  - `FRESH_RANKING`：未提供在途结果，按当前有效策略全新精排签发。
+- 策略回滚只切换当前有效版本，已签发路线单不可变，仍可按原顺序、原分值与原放行依据（`release_basis`）查回。
+
 ## 3. 退化状态码表
 | 状态码 | 触发模块 | 说明 |
 |---|---|---|
@@ -70,5 +79,8 @@ $$
 | `OOD_HYDRO_REJECTED` | `passage_match_ranker` | 自由能或水文 Z-Score 范数超出安全域，拒绝高置信放行 |
 | `OVERLAP_FLOOD_WINDOW` | `flood_surge_rerank` | 同一溶洞存在重叠的暗河涨水预警窗口 |
 | `HAZARD_WINDOW_EXCLUDED` | `flood_surge_rerank` | 入洞时刻落入 `[start, end)` 半开涨水险窗而被剔除 |
-| `STALE_POLICY_VERSION` | `karst_policy_vault` | 提交的 `expected_version` 与当前有效版本不一致 |
+| `STALE_POLICY_VERSION` | `karst_policy_vault` / `route_sheet_dispatch` | 提交的 `expected_version` 与当前有效版本不一致，或签发事务内放行依据发生并发漂移 |
 | `WAL_DEGRADED_FALLBACK` | `karst_wal_db` | 主库路径不可写时自动切换至临时/内存兜底库 |
+| `DUPLICATE_ROUTE_REQUEST` | `route_sheet_dispatch` | 同一申请单（`request_id`）已签发过路线单，重试走幂等返回而非重复签发 |
+| `ROUTE_SHEET_NOT_FOUND` | `route_sheet_dispatch` | 按 `sheet_id`/`request_id` 查回时不存在对应路线单 |
+| `EMPTY_SCHEDULE` / `EMPTY_BRIEF_ID` / `INVALID_CARRY_SCOPE` | `route_sheet_dispatch` | 签发输入为空名单、缺少申请标识或携带非法沿用范围 |

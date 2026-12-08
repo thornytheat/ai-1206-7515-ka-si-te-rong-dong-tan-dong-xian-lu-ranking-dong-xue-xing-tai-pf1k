@@ -14,6 +14,7 @@
 | `morph_div_mix` | 竖井（`shaft`）、暗河水洞（`stream`）、旱洞廊道（`dry_gallery`）滑动窗口打散与 `Decimal` Hamilton 最大余额法配额守恒分配 |
 | `flood_surge_rerank` | 暗河涨水 UTC 半开区间 `[start, end)` 剔除、多涨水窗重叠检测与临期避险重排 |
 | `karst_policy_vault` | SQLite WAL `BEGIN IMMEDIATE` 乐观锁策略发布/回滚，生成 `config_hash` 并广播失效下游缓存 |
+| `route_sheet_dispatch` | 策略换版期间对在途精排结果逐洞复核裁定沿用范围（全量沿用/全量重排），单事务签发幂等可查回的路线单，与台账共用签发时仍有效的放行依据 |
 | `cavern_rank_journal` | SHA-256 哈希链排序日志、链条防篡改核验与临时文件 `fsync + os.replace` 原子导出 |
 | `karst_ranking_eval` | 离线 `NDCG@k`、`MRR`、`Recall@k`、形态多样性与校准 ECE 评估（安全处理空相关集/全负例分桶） |
 
@@ -29,6 +30,10 @@ PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
 PYTHONPATH=src python3 -m caving_karst_rank.cli demo
 PYTHONPATH=src python3 -m caving_karst_rank.cli degraded
 PYTHONPATH=src python3 -m caving_karst_rank.cli rerank --brief "L3 队员6人 IPX7 竖井 水洞 垂深120m" --target-time "2026-06-15T10:00:00+08:00"
+# 签发幂等路线单（同一 brief_id 重试不重复签发）；携带在途结果时按当前有效策略裁定沿用范围
+PYTHONPATH=src python3 -m caving_karst_rank.cli dispatch issue --brief-id APP-01 --brief "L3 6人 IPX7 竖井 水洞" --target-time "2026-06-15T10:00:00+08:00"
+# 按申请单或路线单号查回（策略回滚后仍返回原顺序、分值与放行依据）
+PYTHONPATH=src python3 -m caving_karst_rank.cli dispatch fetch --request-id APP-01
 PYTHONPATH=src python3 -m caving_karst_rank.cli policy show
 PYTHONPATH=src python3 -m caving_karst_rank.cli eval --bench sample_data/karst_eval_bench.json
 ```

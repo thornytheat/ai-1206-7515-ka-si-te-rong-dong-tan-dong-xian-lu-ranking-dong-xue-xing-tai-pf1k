@@ -35,6 +35,24 @@ def build_parser() -> argparse.ArgumentParser:
     rerank_p.add_argument("--target-time", default=None, help="ISO-8601 entry timestamp")
     rerank_p.add_argument("--caves-file", default=None, help="Optional JSON file of candidate caves")
 
+    dispatch_p = sub.add_parser("dispatch", help="Issue or retrieve an idempotent policy-bound route sheet")
+    dispatch_sub = dispatch_p.add_subparsers(dest="dispatch_action", required=True)
+
+    issue_p = dispatch_sub.add_parser("issue", help="Issue a route sheet; optionally carry over an in-flight ranking")
+    issue_p.add_argument("--brief-id", default="CLI-BRIEF-01", help="Unique application (brief) ID")
+    issue_p.add_argument("--brief", required=True, help="Raw expedition leader brief text")
+    issue_p.add_argument("--target-time", default=None, help="ISO-8601 entry timestamp")
+    issue_p.add_argument("--caves-file", default=None, help="Optional JSON file of candidate caves")
+    issue_p.add_argument(
+        "--in-flight-file",
+        default=None,
+        help="Optional JSON file holding an in-flight ranking output to revalidate before carry-over",
+    )
+
+    fetch_p = dispatch_sub.add_parser("fetch", help="Retrieve an issued route sheet")
+    fetch_p.add_argument("--sheet-id", default=None, help="Route sheet identifier")
+    fetch_p.add_argument("--request-id", default=None, help="Application (brief) identifier")
+
     policy_p = sub.add_parser("policy", help="Inspect or update versioned karst ranking policies")
     policy_sub = policy_p.add_subparsers(dest="policy_action", required=True)
     policy_sub.add_parser("show", help="Show active policy version and config_hash")
@@ -87,6 +105,31 @@ def main(argv: list[str] | None = None) -> int:
             }
             _emit_json(pipeline.run_ranking(payload, raw_caves=caves))
             return 0
+
+        if args.command == "dispatch":
+            if args.dispatch_action == "issue":
+                caves = load_json_file(args.caves_file) if args.caves_file else None
+                in_flight = load_json_file(args.in_flight_file) if args.in_flight_file else None
+                payload = {
+                    "brief_id": args.brief_id,
+                    "raw_text": args.brief,
+                    "target_entry_time": args.target_time,
+                }
+                _emit_json(
+                    pipeline.dispatch_route_sheet(
+                        brief_payload=payload,
+                        raw_caves=caves,
+                        in_flight_ranking=in_flight,
+                    )
+                )
+                return 0
+            if args.dispatch_action == "fetch":
+                result = pipeline.retrieve_route_sheet(
+                    sheet_id=args.sheet_id,
+                    request_id=args.request_id,
+                )
+                _emit_json(result)
+                return 0 if result["ok"] else 1
 
         if args.command == "policy":
             if args.policy_action == "show":

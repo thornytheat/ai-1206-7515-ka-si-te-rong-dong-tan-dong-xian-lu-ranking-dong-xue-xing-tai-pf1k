@@ -31,6 +31,13 @@ from caving_karst_rank.passage_match_ranker import (
     PassageMatchRankerService,
     RankerConfig,
 )
+from caving_karst_rank.route_sheet_dispatch import (
+    InFlightRanking,
+    RouteDispatchOutcome,
+    RouteSheet,
+    RouteSheetDispatchService,
+    RevalidationReport,
+)
 from caving_karst_rank.siphon_welford_norm import HydroVector, SiphonWelfordNormService
 
 
@@ -62,6 +69,7 @@ class KarstRankPipeline:
         self.flood_service = FloodSurgeRerankService()
         self.journal_service = CavernRankJournalService(self.store)
         self.eval_service = KarstRankingEvalService()
+        self.dispatch_service = RouteSheetDispatchService(store=self.store)
         self.policy_vault = KarstPolicyVaultService(
             store=self.store,
             subscribers={
@@ -96,6 +104,63 @@ class KarstRankPipeline:
         brief: ExpeditionBrief = self.prep_service.parse(brief_payload)
         candidates = self.build_candidates(raw_caves)
         policy_snap = self.active_policy()
+
+        ranking = self._compute_ranking(brief, candidates, policy_snap)
+        hydro_snapshot = ranking["hydro_snapshot"]
+        scored_batch = ranking["scored_batch"]
+        flood_result = ranking["flood_result"]
+        mix_result = ranking["mix_result"]
+        final_schedule = ranking["final_schedule"]
+
+        output = {
+            "ok": True,
+            "service": "caving_karst_rank",
+            "policy_version": policy_snap.version,
+            "config_hash": policy_snap.config_hash,
+            "wal_degraded": self.store.degraded,
+            "brief": brief.to_dict(),
+            "hydro_constant_channels": list(hydro_snapshot.constant_channels),
+            "ranker_cache_hit": scored_batch.cache_hit,
+            "flood_cache_hit": flood_result.cache_hit,
+            "final_schedule": final_schedule,
+            "morph_mix": {
+                "target_slots": mix_result.target_slots,
+                "allocated_quotas": mix_result.allocated_quotas,
+                "actual_counts": mix_result.actual_counts,
+                "window_relaxations": mix_result.window_relaxations,
+                "conservation_verified": mix_result.conservation_verified,
+            },
+            "excluded_flood_windows": [ex.to_dict() for ex in flood_result.excluded],
+            "overlap_conflicts": [cf.to_dict() for cf in flood_result.overlap_conflicts],
+            "rejected_ood": [ood.to_dict() for ood in scored_batch.rejected_ood],
+        }
+
+        if record_journal:
+            entry = self.journal_service.record_run(
+                request_id=brief.brief_id,
+                config_hash=policy_snap.config_hash,
+                payload={
+                    "brief_id": brief.brief_id,
+                    "target_entry_utc": brief.target_entry_utc,
+                    "final_cave_ids": [row["cave_id"] for row in final_schedule],
+                    "excluded_cave_ids": [ex.cave_id for ex in flood_result.excluded],
+                    "ood_cave_ids": [ood.cave_id for ood in scored_batch.rejected_ood],
+                },
+            )
+            output["journal_entry"] = {
+                "seq_id": entry.seq_id,
+                "entry_hash": entry.entry_hash,
+                "prev_hash": entry.prev_hash,
+            }
+        return output
+
+    def _compute_ranking(
+        self,
+        brief: ExpeditionBrief,
+        candidates: list[PassageCandidate],
+        policy_snap: PolicySnapshot,
+    ) -> dict[str, Any]:
+        """Run scoring -> flood exclusion -> morphology mix under an explicit policy snapshot."""
         policy_cfg = policy_snap.payload
 
         hydro_vectors: list[HydroVector] = [c.hydro for c in candidates]
@@ -169,47 +234,78 @@ class KarstRankPipeline:
                 }
             )
 
-        output = {
-            "ok": True,
-            "service": "caving_karst_rank",
-            "policy_version": policy_snap.version,
-            "config_hash": policy_snap.config_hash,
-            "wal_degraded": self.store.degraded,
-            "brief": brief.to_dict(),
-            "hydro_constant_channels": list(hydro_snapshot.constant_channels),
-            "ranker_cache_hit": scored_batch.cache_hit,
-            "flood_cache_hit": flood_result.cache_hit,
+        return {
+            "hydro_snapshot": hydro_snapshot,
+            "scored_batch": scored_batch,
+            "flood_result": flood_result,
+            "mix_result": mix_result,
             "final_schedule": final_schedule,
-            "morph_mix": {
-                "target_slots": mix_result.target_slots,
-                "allocated_quotas": mix_result.allocated_quotas,
-                "actual_counts": mix_result.actual_counts,
-                "window_relaxations": mix_result.window_relaxations,
-                "conservation_verified": mix_result.conservation_verified,
-            },
-            "excluded_flood_windows": [ex.to_dict() for ex in flood_result.excluded],
-            "overlap_conflicts": [cf.to_dict() for cf in flood_result.overlap_conflicts],
-            "rejected_ood": [ood.to_dict() for ood in scored_batch.rejected_ood],
         }
 
-        if record_journal:
-            entry = self.journal_service.record_run(
-                request_id=brief.brief_id,
-                config_hash=policy_snap.config_hash,
-                payload={
-                    "brief_id": brief.brief_id,
-                    "target_entry_utc": brief.target_entry_utc,
-                    "final_cave_ids": [row["cave_id"] for row in final_schedule],
-                    "excluded_cave_ids": [ex.cave_id for ex in flood_result.excluded],
-                    "ood_cave_ids": [ood.cave_id for ood in scored_batch.rejected_ood],
-                },
-            )
-            output["journal_entry"] = {
-                "seq_id": entry.seq_id,
-                "entry_hash": entry.entry_hash,
-                "prev_hash": entry.prev_hash,
+    def dispatch_route_sheet(
+        self,
+        brief_payload: dict[str, Any],
+        raw_caves: list[dict[str, Any]] | None = None,
+        in_flight_ranking: dict[str, Any] | InFlightRanking | None = None,
+    ) -> dict[str, Any]:
+        """Issue an idempotent, queryable route sheet at the ranking entry point.
+
+        When an in-flight ranking from an older policy is supplied, the dispatch service
+        adjudicates how far it may carry over under the currently effective policy:
+        fully reusable orders are re-endorsed with original order and scores, while any
+        newly banned passage forces a full rerun before issuance.
+        """
+        brief: ExpeditionBrief = self.prep_service.parse(brief_payload)
+        candidates = self.build_candidates(raw_caves)
+        candidates_by_id = {c.cave_id: c for c in candidates}
+
+        in_flight: InFlightRanking | None = None
+        if in_flight_ranking is not None:
+            if isinstance(in_flight_ranking, InFlightRanking):
+                in_flight = in_flight_ranking
+            else:
+                in_flight = InFlightRanking.from_ranking_output(in_flight_ranking)
+
+        def _fresh_provider(policy_snap: PolicySnapshot) -> tuple[list[dict[str, Any]], str]:
+            ranking = self._compute_ranking(brief, candidates, policy_snap)
+            return ranking["final_schedule"], policy_snap.config_hash
+
+        sheet: RouteSheet
+        report: RevalidationReport | None
+        sheet, report = self.dispatch_service.dispatch(
+            brief=brief.to_dict(),
+            candidates_by_id=candidates_by_id,
+            fresh_schedule_provider=_fresh_provider,
+            in_flight=in_flight,
+        )
+        return RouteDispatchOutcome(ok=True, route_sheet=sheet, revalidation=report).to_dict()
+
+    def retrieve_route_sheet(
+        self,
+        sheet_id: str | None = None,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch an issued route sheet by sheet_id or application request_id (brief_id)."""
+        if sheet_id:
+            sheet = self.dispatch_service.get_by_sheet_id(sheet_id)
+        elif request_id:
+            sheet = self.dispatch_service.get_by_request(request_id)
+        else:
+            return {
+                "ok": True,
+                "service": "caving_karst_rank.route_sheet_dispatch",
+                "route_sheets": [s.to_dict() for s in self.dispatch_service.list_sheets()],
             }
-        return output
+        if sheet is None:
+            return {
+                "ok": False,
+                "service": "caving_karst_rank.route_sheet_dispatch",
+                "error": {
+                    "code": "ROUTE_SHEET_NOT_FOUND",
+                    "message": f"No route sheet for sheet_id={sheet_id!r} request_id={request_id!r}",
+                },
+            }
+        return {"ok": True, "service": "caving_karst_rank.route_sheet_dispatch", "route_sheet": sheet.to_dict()}
 
     def run_demo(self) -> dict[str, Any]:
         briefs = load_json_file("sample_data/dirty_leader_briefs.json")

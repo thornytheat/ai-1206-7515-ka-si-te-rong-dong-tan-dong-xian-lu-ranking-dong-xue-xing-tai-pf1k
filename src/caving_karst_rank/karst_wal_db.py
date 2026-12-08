@@ -60,6 +60,23 @@ class JournalRecordRow:
     created_utc: str
 
 
+@dataclass(frozen=True)
+class RouteSheetRow:
+    """Stored idempotent route sheet row, immutable after issuance."""
+
+    sheet_id: str
+    request_id: str
+    policy_version: int
+    config_hash: str
+    carry_scope: str
+    rerun_reason: str
+    schedule_json: str
+    brief_json: str
+    revalidation_json: str
+    journal_seq_id: int
+    issued_utc: str
+
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -161,6 +178,29 @@ class KarstWalStore:
                 """
                 CREATE INDEX IF NOT EXISTS idx_karst_journal_req
                 ON karst_rank_journal(request_id);
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS karst_route_sheets (
+                    sheet_id TEXT PRIMARY KEY,
+                    request_id TEXT NOT NULL UNIQUE,
+                    policy_version INTEGER NOT NULL,
+                    config_hash TEXT NOT NULL,
+                    carry_scope TEXT NOT NULL,
+                    rerun_reason TEXT NOT NULL DEFAULT '',
+                    schedule_json TEXT NOT NULL,
+                    brief_json TEXT NOT NULL,
+                    revalidation_json TEXT NOT NULL,
+                    journal_seq_id INTEGER NOT NULL,
+                    issued_utc TEXT NOT NULL
+                );
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_karst_route_sheets_hash
+                ON karst_route_sheets(config_hash);
                 """
             )
 
@@ -411,6 +451,176 @@ class KarstWalStore:
                 )
                 for r in cur.fetchall()
             ]
+
+    def get_route_sheet_by_request(self, request_id: str) -> RouteSheetRow | None:
+        with self._lock:
+            cur = self._conn.execute(
+                "SELECT sheet_id, request_id, policy_version, config_hash, carry_scope, rerun_reason, "
+                "schedule_json, brief_json, revalidation_json, journal_seq_id, issued_utc "
+                "FROM karst_route_sheets WHERE request_id = ?",
+                (str(request_id),),
+            )
+            row = cur.fetchone()
+            return self._row_to_route_sheet(row) if row is not None else None
+
+    def get_route_sheet(self, sheet_id: str) -> RouteSheetRow | None:
+        with self._lock:
+            cur = self._conn.execute(
+                "SELECT sheet_id, request_id, policy_version, config_hash, carry_scope, rerun_reason, "
+                "schedule_json, brief_json, revalidation_json, journal_seq_id, issued_utc "
+                "FROM karst_route_sheets WHERE sheet_id = ?",
+                (str(sheet_id),),
+            )
+            row = cur.fetchone()
+            return self._row_to_route_sheet(row) if row is not None else None
+
+    def list_route_sheets(self, limit: int = 100) -> list[RouteSheetRow]:
+        with self._lock:
+            cur = self._conn.execute(
+                "SELECT sheet_id, request_id, policy_version, config_hash, carry_scope, rerun_reason, "
+                "schedule_json, brief_json, revalidation_json, journal_seq_id, issued_utc "
+                "FROM karst_route_sheets ORDER BY rowid ASC LIMIT ?",
+                (max(1, int(limit)),),
+            )
+            return [self._row_to_route_sheet(r) for r in cur.fetchall()]
+
+    def issue_route_sheet(
+        self,
+        sheet_id: str,
+        request_id: str,
+        schedule: list[dict[str, Any]],
+        brief: dict[str, Any],
+        revalidation: dict[str, Any],
+        carry_scope: str,
+        rerun_reason: str,
+        journal_payload: dict[str, Any],
+        expected_config_hash: str,
+    ) -> tuple[RouteSheetRow, JournalRecordRow]:
+        """Atomically capture active policy, append journal, and insert route sheet in one BEGIN IMMEDIATE txn.
+
+        The active policy is read inside the transaction and compared against
+        ``expected_config_hash`` *before any write*; a concurrent switch raises
+        KarstVersionConflictError and rolls back, leaving both tables untouched so the
+        caller can recompute under the new policy and retry. Idempotency is enforced by
+        the UNIQUE(request_id) constraint; a duplicate request is reported via
+        KarstWalValidationError DUPLICATE_ROUTE_REQUEST without writing a second sheet.
+        """
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                duplicate = self._conn.execute(
+                    "SELECT sheet_id FROM karst_route_sheets WHERE request_id = ?",
+                    (str(request_id),),
+                ).fetchone()
+                if duplicate is not None:
+                    raise KarstWalValidationError(
+                        "DUPLICATE_ROUTE_REQUEST",
+                        f"Route sheet already issued for request_id={request_id}: {duplicate['sheet_id']}",
+                    )
+
+                state_row = self._conn.execute(
+                    "SELECT active_version, active_hash FROM karst_policy_state WHERE slot = 1"
+                ).fetchone()
+                if state_row is None:
+                    raise KarstWalValidationError(
+                        "NO_ACTIVE_POLICY",
+                        "Cannot issue a route sheet without an active policy revision",
+                    )
+                policy_version = int(state_row["active_version"])
+                config_hash = str(state_row["active_hash"])
+
+                # Validate the release basis before writing anything, so a concurrent
+                # policy publish/rollback never leaves a half-written sheet behind.
+                if config_hash != expected_config_hash:
+                    raise KarstVersionConflictError(
+                        expected_version=-1,
+                        actual_version=policy_version,
+                        message=(
+                            "Active policy changed during route-sheet issuance: expected basis "
+                            f"{expected_config_hash}, transaction basis {config_hash}"
+                        ),
+                    )
+
+                last_row = self._conn.execute(
+                    "SELECT entry_hash FROM karst_rank_journal ORDER BY seq_id DESC LIMIT 1"
+                ).fetchone()
+                prev_hash = str(last_row["entry_hash"]) if last_row is not None else ("0" * 64)
+                now = _utc_now_iso()
+                payload_json = json.dumps(
+                    journal_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+                )
+                digest_material = f"{prev_hash}|{request_id}|{config_hash}|{now}|{payload_json}"
+                entry_hash = hashlib.sha256(digest_material.encode("utf-8")).hexdigest()
+                journal_cur = self._conn.execute(
+                    "INSERT INTO karst_rank_journal(request_id, config_hash, prev_hash, entry_hash, payload_json, created_utc) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (request_id, config_hash, prev_hash, entry_hash, payload_json, now),
+                )
+                journal_seq_id = int(journal_cur.lastrowid)
+
+                schedule_json = json.dumps(schedule, sort_keys=True, ensure_ascii=False)
+                brief_json = json.dumps(brief, sort_keys=True, ensure_ascii=False)
+                revalidation_json = json.dumps(revalidation, sort_keys=True, ensure_ascii=False)
+                self._conn.execute(
+                    "INSERT INTO karst_route_sheets(sheet_id, request_id, policy_version, config_hash, carry_scope, "
+                    "rerun_reason, schedule_json, brief_json, revalidation_json, journal_seq_id, issued_utc) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        sheet_id,
+                        request_id,
+                        policy_version,
+                        config_hash,
+                        carry_scope,
+                        rerun_reason,
+                        schedule_json,
+                        brief_json,
+                        revalidation_json,
+                        journal_seq_id,
+                        now,
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+                sheet_row = RouteSheetRow(
+                    sheet_id=sheet_id,
+                    request_id=request_id,
+                    policy_version=policy_version,
+                    config_hash=config_hash,
+                    carry_scope=carry_scope,
+                    rerun_reason=rerun_reason,
+                    schedule_json=schedule_json,
+                    brief_json=brief_json,
+                    revalidation_json=revalidation_json,
+                    journal_seq_id=journal_seq_id,
+                    issued_utc=now,
+                )
+                journal_row = JournalRecordRow(
+                    seq_id=journal_seq_id,
+                    request_id=request_id,
+                    config_hash=config_hash,
+                    prev_hash=prev_hash,
+                    entry_hash=entry_hash,
+                    payload_json=payload_json,
+                    created_utc=now,
+                )
+                return sheet_row, journal_row
+            except Exception:
+                self._conn.execute("ROLLBACK;")
+                raise
+
+    def _row_to_route_sheet(self, row: sqlite3.Row) -> RouteSheetRow:
+        return RouteSheetRow(
+            sheet_id=str(row["sheet_id"]),
+            request_id=str(row["request_id"]),
+            policy_version=int(row["policy_version"]),
+            config_hash=str(row["config_hash"]),
+            carry_scope=str(row["carry_scope"]),
+            rerun_reason=str(row["rerun_reason"]),
+            schedule_json=str(row["schedule_json"]),
+            brief_json=str(row["brief_json"]),
+            revalidation_json=str(row["revalidation_json"]),
+            journal_seq_id=int(row["journal_seq_id"]),
+            issued_utc=str(row["issued_utc"]),
+        )
 
     def _row_to_policy(self, row: sqlite3.Row) -> PolicyRevisionRow:
         return PolicyRevisionRow(
