@@ -1,0 +1,32 @@
+[
+  {
+    "query_id": "Q-KARST-OK-1",
+    "ranked_ids": ["CAVE-GZ-01", "CAVE-GZ-02", "CAVE-GZ-03", "CAVE-GX-04"],
+    "morphologies": ["shaft", "stream", "dry_gallery", "shaft"],
+    "relevant_ids": ["CAVE-GZ-01", "CAVE-GZ-03"],
+    "relevance_grades": {"CAVE-GZ-01": 3.0, "CAVE-GZ-03": 2.0},
+    "predicted_probs": [0.78, 0.52, 0.64, 0.35],
+    "binary_labels": [1, 0, 1, 0],
+    "window_violations": 0
+  },
+  {
+    "query_id": "Q-KARST-EMPTY-REL",
+    "ranked_ids": ["CAVE-GZ-01", "CAVE-GZ-02"],
+    "morphologies": ["shaft", "stream"],
+    "relevant_ids": [],
+    "relevance_grades": {},
+    "predicted_probs": [0.40, 0.25],
+    "binary_labels": [0, 0],
+    "window_violations": 0
+  },
+  {
+    "query_id": "Q-KARST-ALL-NEG",
+    "ranked_ids": ["CAVE-CQ-08", "CAVE-GZ-09"],
+    "morphologies": ["stream", "dry_gallery"],
+    "relevant_ids": ["CAVE-MISSING"],
+    "relevance_grades": {"CAVE-GZ-09": 0.0},
+    "predicted_probs": [0.30, 0.15],
+    "binary_labels": [0, 0],
+    "window_violations": 0
+  }
+]

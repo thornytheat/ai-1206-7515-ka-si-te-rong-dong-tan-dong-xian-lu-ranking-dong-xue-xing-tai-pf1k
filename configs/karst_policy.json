@@ -1,0 +1,30 @@
+{
+  "policy_id": "karst-default-v1",
+  "version": 1,
+  "temperature": 1.25,
+  "ood_free_energy_threshold": -0.35,
+  "ood_hydro_norm_limit": 7.5,
+  "sliding_window_size": 3,
+  "max_same_morph_in_window": 1,
+  "target_slots": 6,
+  "pre_surge_buffer_minutes": 45,
+  "morphology_weights": {
+    "shaft": "0.35",
+    "stream": "0.35",
+    "dry_gallery": "0.30"
+  },
+  "morphology_bounds": {
+    "shaft": [1, 4],
+    "stream": [1, 4],
+    "dry_gallery": [1, 4]
+  },
+  "global_flood_blackouts": [
+    {
+      "window_id": "GW-2026-0615-A",
+      "cave_id": "CAVE-GZ-02",
+      "start_utc": "2026-06-15T01:30:00Z",
+      "end_utc": "2026-06-15T04:00:00Z",
+      "reason": "暴雨滞后暗河峰值过境"
+    }
+  ]
+}

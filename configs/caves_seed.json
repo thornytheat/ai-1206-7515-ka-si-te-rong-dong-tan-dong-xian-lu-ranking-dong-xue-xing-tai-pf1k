@@ -1,0 +1,192 @@
+[
+  {
+    "cave_id": "CAVE-GZ-01",
+    "name": "白石天坑一号竖井",
+    "morphology": "shaft",
+    "required_srt": 3,
+    "required_waterproof": 4,
+    "max_team_size": 8,
+    "vertical_depth_m": 118.0,
+    "base_match_logit": 2.45,
+    "hydro": {
+      "flow_m3_s": 0.18,
+      "siphon_level_cm": 100042.5,
+      "turbidity_ntu": 4.2,
+      "drip_rate_l_min": 3.1,
+      "water_temp_c": 13.8
+    },
+    "flood_windows": [
+      {
+        "window_id": "FW-01",
+        "start_utc": "2026-06-15T06:00:00Z",
+        "end_utc": "2026-06-15T08:00:00Z",
+        "severity": "moderate"
+      }
+    ]
+  },
+  {
+    "cave_id": "CAVE-GZ-02",
+    "name": "青龙暗河穿洞水段",
+    "morphology": "stream",
+    "required_srt": 2,
+    "required_waterproof": 7,
+    "max_team_size": 10,
+    "vertical_depth_m": 45.0,
+    "base_match_logit": 2.70,
+    "hydro": {
+      "flow_m3_s": 2.35,
+      "siphon_level_cm": 100185.0,
+      "turbidity_ntu": 18.6,
+      "drip_rate_l_min": 6.4,
+      "water_temp_c": 14.2
+    },
+    "flood_windows": [
+      {
+        "window_id": "FW-02",
+        "start_utc": "2026-06-15T01:30:00Z",
+        "end_utc": "2026-06-15T04:00:00Z",
+        "severity": "high"
+      }
+    ]
+  },
+  {
+    "cave_id": "CAVE-GZ-03",
+    "name": "大风门古化石旱廊",
+    "morphology": "dry_gallery",
+    "required_srt": 1,
+    "required_waterproof": 2,
+    "max_team_size": 14,
+    "vertical_depth_m": 22.0,
+    "base_match_logit": 2.15,
+    "hydro": {
+      "flow_m3_s": 0.05,
+      "siphon_level_cm": 100010.2,
+      "turbidity_ntu": 1.5,
+      "drip_rate_l_min": 0.9,
+      "water_temp_c": 15.1
+    },
+    "flood_windows": []
+  },
+  {
+    "cave_id": "CAVE-GX-04",
+    "name": "黑岩双级落水竖井",
+    "morphology": "shaft",
+    "required_srt": 3,
+    "required_waterproof": 5,
+    "max_team_size": 7,
+    "vertical_depth_m": 142.0,
+    "base_match_logit": 2.25,
+    "hydro": {
+      "flow_m3_s": 0.41,
+      "siphon_level_cm": 100064.0,
+      "turbidity_ntu": 6.8,
+      "drip_rate_l_min": 4.7,
+      "water_temp_c": 14.0
+    },
+    "flood_windows": [
+      {
+        "window_id": "FW-04",
+        "start_utc": "2026-06-15T03:00:00Z",
+        "end_utc": "2026-06-15T05:00:00Z",
+        "severity": "moderate"
+      }
+    ]
+  },
+  {
+    "cave_id": "CAVE-GX-05",
+    "name": "燕子沟地下河支洞",
+    "morphology": "stream",
+    "required_srt": 2,
+    "required_waterproof": 7,
+    "max_team_size": 9,
+    "vertical_depth_m": 38.0,
+    "base_match_logit": 2.38,
+    "hydro": {
+      "flow_m3_s": 1.85,
+      "siphon_level_cm": 100138.4,
+      "turbidity_ntu": 12.1,
+      "drip_rate_l_min": 5.3,
+      "water_temp_c": 14.6
+    },
+    "flood_windows": [
+      {
+        "window_id": "FW-05",
+        "start_utc": "2026-06-15T04:30:00Z",
+        "end_utc": "2026-06-15T06:30:00Z",
+        "severity": "moderate"
+      }
+    ]
+  },
+  {
+    "cave_id": "CAVE-YN-06",
+    "name": "石钟乳高位干道",
+    "morphology": "dry_gallery",
+    "required_srt": 1,
+    "required_waterproof": 3,
+    "max_team_size": 12,
+    "vertical_depth_m": 18.0,
+    "base_match_logit": 1.98,
+    "hydro": {
+      "flow_m3_s": 0.08,
+      "siphon_level_cm": 100018.8,
+      "turbidity_ntu": 2.0,
+      "drip_rate_l_min": 1.4,
+      "water_temp_c": 15.5
+    },
+    "flood_windows": []
+  },
+  {
+    "cave_id": "CAVE-CQ-07",
+    "name": "武隆天星竖井连廊",
+    "morphology": "shaft",
+    "required_srt": 4,
+    "required_waterproof": 5,
+    "max_team_size": 6,
+    "vertical_depth_m": 165.0,
+    "base_match_logit": 2.05,
+    "hydro": {
+      "flow_m3_s": 0.29,
+      "siphon_level_cm": 100051.0,
+      "turbidity_ntu": 5.0,
+      "drip_rate_l_min": 2.8,
+      "water_temp_c": 13.5
+    },
+    "flood_windows": []
+  },
+  {
+    "cave_id": "CAVE-CQ-08",
+    "name": "芙蓉暗河虹吸潜段",
+    "morphology": "stream",
+    "required_srt": 3,
+    "required_waterproof": 8,
+    "max_team_size": 6,
+    "vertical_depth_m": 52.0,
+    "base_match_logit": 2.12,
+    "hydro": {
+      "flow_m3_s": 2.10,
+      "siphon_level_cm": 100160.2,
+      "turbidity_ntu": 15.4,
+      "drip_rate_l_min": 6.0,
+      "water_temp_c": 14.1
+    },
+    "flood_windows": []
+  },
+  {
+    "cave_id": "CAVE-GZ-09",
+    "name": "九重天大厅旱段",
+    "morphology": "dry_gallery",
+    "required_srt": 2,
+    "required_waterproof": 3,
+    "max_team_size": 16,
+    "vertical_depth_m": 30.0,
+    "base_match_logit": 1.88,
+    "hydro": {
+      "flow_m3_s": 0.03,
+      "siphon_level_cm": 100008.9,
+      "turbidity_ntu": 1.1,
+      "drip_rate_l_min": 0.6,
+      "water_temp_c": 15.8
+    },
+    "flood_windows": []
+  }
+]
